@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>グラデーションメッシュ生成</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: system-ui, sans-serif; }
+  .hero-grad { background: linear-gradient(135deg,#f97316 0%,#ec4899 50%,#8b5cf6 100%); }
+  canvas { border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.25); cursor: crosshair; background:#fff; }
+  .chip { display:inline-block; width:14px; height:14px; border-radius:50%; border:1px solid rgba(0,0,0,0.2); vertical-align:middle; }
+</style>
+</head>
+<body class="bg-slate-50 min-h-screen">
+  <header class="hero-grad text-white py-8 px-6 shadow-lg">
+    <div class="max-w-5xl mx-auto">
+      <h1 class="text-3xl md:text-4xl font-bold tracking-tight">🎨 グラデーションメッシュ生成</h1>
+      <p class="mt-2 text-white/90">N×Nの制御点が双線形補間されて滑らかなメッシュグラデを描画。デザイン素材作成に。</p>
+    </div>
+  </header>
+
+  <main class="max-w-5xl mx-auto p-6 grid md:grid-cols-[1fr_320px] gap-6">
+    <section class="flex flex-col items-center">
+      <canvas id="cv" width="560" height="560" aria-label="メッシュグラデーション表示"></canvas>
+      <p class="mt-3 text-sm text-slate-500">🖱️ 制御点（小円）をクリックして色を変更</p>
+    </section>
+
+    <aside class="bg-white rounded-2xl shadow p-5 space-y-4">
+      <h2 class="text-lg font-bold text-slate-800">🎛️ 設定</h2>
+
+      <div>
+        <label class="flex justify-between text-sm text-slate-700">
+          <span>密度 (N×N)</span><span id="vN" class="font-mono">4</span>
+        </label>
+        <input id="N" type="range" min="3" max="5" step="1" value="4" class="w-full" aria-label="密度">
+      </div>
+
+      <div>
+        <label class="flex justify-between text-sm text-slate-700">
+          <span>解像度 (px)</span><span id="vRes" class="font-mono">560</span>
+        </label>
+        <input id="res" type="range" min="320" max="720" step="40" value="560" class="w-full" aria-label="解像度">
+      </div>
+
+      <div class="grid grid-cols-2 gap-2 pt-2">
+        <button id="random" class="px-3 py-2 bg-pink-600 text-white rounded-lg hover:bg-pink-700" aria-label="ランダム配色">🎲 ランダム</button>
+        <button id="reset" class="px-3 py-2 bg-slate-200 text-slate-800 rounded-lg hover:bg-slate-300" aria-label="リセット">⟲ リセット</button>
+        <button id="copySvg" class="px-3 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 col-span-2" aria-label="SVGコピー">📋 SVGコピー</button>
+      </div>
+
+      <div class="text-xs text-slate-600 pt-3 border-t">
+        <p>💡 制御点クリック → カラーピッカー</p>
+        <p>💡 双線形補間で隣接色を滑らかブレンド</p>
+        <p id="msg" class="mt-2 text-emerald-600 font-semibold h-5"></p>
+      </div>
+    </aside>
+  </main>
+
+  <input type="color" id="picker" class="hidden" aria-hidden="true">
+
+  <footer class="text-center text-sm text-slate-500 py-6">© アプリ工場 #167 — localStorage 完結</footer>
+
+<script>
+const KEY = 'app-factory-gradient-mesh-gen-v1';
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const picker = document.getElementById('picker');
+
+let state = loadState();
+
+function loadState(){
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY));
+    if (s && Array.isArray(s.points)) return s;
+  } catch(e){}
+  return defState(4, 560);
+}
+
+function defState(N, res){
+  const palette = ['#ff6b6b','#ffd93d','#6bcf7e','#4ecdc4','#a29bfe','#fd79a8','#fdcb6e','#74b9ff','#ff7675','#55efc4'];
+  const points = [];
+  for (let i=0;i<N;i++){
+    const row = [];
+    for (let j=0;j<N;j++){
+      row.push(palette[(i*N+j) % palette.length]);
+    }
+    points.push(row);
+  }
+  return { N, res, points };
+}
+
+function saveState(){ localStorage.setItem(KEY, JSON.stringify(state)); }
+
+function hexToRgb(hex){
+  const m = hex.replace('#','');
+  const v = parseInt(m,16);
+  return { r:(v>>16)&255, g:(v>>8)&255, b:v&255 };
+}
+
+function lerp(a,b,t){ return a + (b-a)*t; }
+
+function bilinear(c00,c01,c10,c11,u,v){
+  const r = lerp(lerp(c00.r,c01.r,u), lerp(c10.r,c11.r,u), v);
+  const g = lerp(lerp(c00.g,c01.g,u), lerp(c10.g,c11.g,u), v);
+  const b = lerp(lerp(c00.b,c01.b,u), lerp(c10.b,c11.b,u), v);
+  return [r,g,b];
+}
+
+function render(){
+  cv.width = state.res;
+  cv.height = state.res;
+  const N = state.N;
+  const cell = state.res / (N-1);
+  const img = ctx.createImageData(state.res, state.res);
+  const data = img.data;
+
+  for (let y=0; y<state.res; y++){
+    const fy = y/cell;
+    const i = Math.min(Math.floor(fy), N-2);
+    const v = fy - i;
+    for (let x=0; x<state.res; x++){
+      const fx = x/cell;
+      const j = Math.min(Math.floor(fx), N-2);
+      const u = fx - j;
+      const c00 = hexToRgb(state.points[i][j]);
+      const c01 = hexToRgb(state.points[i][j+1]);
+      const c10 = hexToRgb(state.points[i+1][j]);
+      const c11 = hexToRgb(state.points[i+1][j+1]);
+      const [r,g,b] = bilinear(c00,c01,c10,c11,u,v);
+      const idx = (y*state.res + x)*4;
+      data[idx]=r; data[idx+1]=g; data[idx+2]=b; data[idx+3]=255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // 制御点を描画
+  for (let i=0;i<N;i++){
+    for (let j=0;j<N;j++){
+      const x = j*cell, y = i*cell;
+      ctx.beginPath();
+      ctx.arc(x, y, 9, 0, Math.PI*2);
+      ctx.fillStyle = state.points[i][j];
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#fff';
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+      ctx.stroke();
+    }
+  }
+}
+
+cv.addEventListener('click', (e) => {
+  const rect = cv.getBoundingClientRect();
+  const x = (e.clientX - rect.left) * (cv.width / rect.width);
+  const y = (e.clientY - rect.top) * (cv.height / rect.height);
+  const N = state.N;
+  const cell = state.res / (N-1);
+  let found = null;
+  for (let i=0;i<N;i++){
+    for (let j=0;j<N;j++){
+      const dx = j*cell - x, dy = i*cell - y;
+      if (dx*dx+dy*dy < 200) { found = {i,j}; break; }
+    }
+    if (found) break;
+  }
+  if (found){
+    picker.value = state.points[found.i][found.j];
+    picker.onchange = () => {
+      state.points[found.i][found.j] = picker.value;
+      saveState();
+      render();
+    };
+    picker.click();
+  }
+});
+
+document.getElementById('N').addEventListener('input', (e) => {
+  const N = +e.target.value;
+  document.getElementById('vN').textContent = N;
+  state = defState(N, state.res);
+  saveState();
+  render();
+});
+
+document.getElementById('res').addEventListener('input', (e) => {
+  state.res = +e.target.value;
+  document.getElementById('vRes').textContent = state.res;
+  saveState();
+  render();
+});
+
+document.getElementById('random').addEventListener('click', () => {
+  const N = state.N;
+  state.points = [];
+  for (let i=0;i<N;i++){
+    const row = [];
+    for (let j=0;j<N;j++){
+      const h = Math.floor(Math.random()*360);
+      const s = 60+Math.floor(Math.random()*30);
+      const l = 50+Math.floor(Math.random()*20);
+      row.push(hslHex(h,s,l));
+    }
+    state.points.push(row);
+  }
+  saveState();
+  render();
+});
+
+document.getElementById('reset').addEventListener('click', () => {
+  state = defState(4, 560);
+  document.getElementById('N').value = 4;
+  document.getElementById('vN').textContent = 4;
+  document.getElementById('res').value = 560;
+  document.getElementById('vRes').textContent = 560;
+  saveState();
+  render();
+});
+
+document.getElementById('copySvg').addEventListener('click', async () => {
+  const svg = buildSvg();
+  try {
+    await navigator.clipboard.writeText(svg);
+    showMsg('✅ SVGをクリップボードへコピー');
+  } catch(e) {
+    showMsg('❌ コピー失敗 (HTTPSが必要な場合あり)');
+  }
+});
+
+function buildSvg(){
+  const size = state.res;
+  const N = state.N;
+  const cell = size/(N-1);
+  let defs = '<defs>';
+  let rects = '';
+  for (let i=0;i<N-1;i++){
+    for (let j=0;j<N-1;j++){
+      const id = `g_${i}_${j}`;
+      defs += `<linearGradient id="${id}_h0" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="${state.points[i][j]}"/><stop offset="1" stop-color="${state.points[i][j+1]}"/></linearGradient>`;
+      defs += `<linearGradient id="${id}_h1" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="${state.points[i+1][j]}"/><stop offset="1" stop-color="${state.points[i+1][j+1]}"/></linearGradient>`;
+      rects += `<rect x="${j*cell}" y="${i*cell}" width="${cell}" height="${cell}" fill="url(#${id}_h0)"/>`;
+      rects += `<rect x="${j*cell}" y="${i*cell}" width="${cell}" height="${cell}" fill="url(#${id}_h1)" style="mix-blend-mode:multiply;opacity:0.5"/>`;
+    }
+  }
+  defs += '</defs>';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${defs}${rects}</svg>`;
+}
+
+function hslHex(h,s,l){
+  l/=100; const a = s*Math.min(l,1-l)/100;
+  const f = n => { const k=(n+h/30)%12; const c = l - a*Math.max(-1, Math.min(k-3, 9-k, 1)); return Math.round(c*255).toString(16).padStart(2,'0'); };
+  return '#'+f(0)+f(8)+f(4);
+}
+
+function showMsg(t){
+  const m = document.getElementById('msg');
+  m.textContent = t;
+  setTimeout(() => m.textContent = '', 2500);
+}
+
+// init
+document.getElementById('N').value = state.N;
+document.getElementById('vN').textContent = state.N;
+document.getElementById('res').value = state.res;
+document.getElementById('vRes').textContent = state.res;
+render();
+</script>
+</body>
+</html>
